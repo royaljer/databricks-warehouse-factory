@@ -1,0 +1,79 @@
+env: "dev"
+
+workspace:
+  host: "https://dbc-54799953-2e2b.cloud.databricks.com"
+
+unity_catalog:
+  catalog: warehouse_dev
+  raw_schema: raw
+  cleaned_schema: cleaned
+  refined_schema: refined
+
+# NEW: compute profiles model how jobs *would* run in different envs
+compute_profiles:
+  dlt_standard:
+    type: "dlt_managed"       # informational for now; used later for DLT API generation
+    edition: "ADVANCED"
+
+  jobs_serverless:
+    type: "serverless_job"    # no job_cluster in JSON; you pick serverless in UI
+
+  jobs_small_cluster:
+    type: "job_cluster"       # classic job cluster spec
+    new_cluster:
+      spark_version: "14.3.x-scala2.12"
+      node_type_id: "i3.xlarge"
+      autoscale:
+        min_workers: 1
+        max_workers: 3
+
+pipelines:
+  dlt_defaults:
+    compute_profile: "dlt_standard"
+    
+  ids:
+    landing_ingestion: "9b93ff87-050e-4773-b0d1-9728c4db68e7"
+    landing_cleaned: "a8478035-9a31-40a1-8cb3-2194abc3e96e"
+
+jobs:
+  # For your dev env, we prefer serverless Jobs compute
+  default_compute_profile: "jobs_serverless"
+
+  # Optional legacy fallback for older code paths
+  default_job_cluster:
+    spark_version: "14.3.x-scala2.12"
+    node_type_id: "i3.xlarge"
+    num_workers: 2
+
+storage:
+  # which profile to use by default for file + streaming sources
+  default_profile: "dbfs_dev_landing"
+
+  profiles:
+    # Databricks-managed / DBFS-based landing
+    dbfs_dev_landing:
+      type: "dbfs"
+      data_root: "dbfs:/pipelines/data/dev"
+      checkpoint_root: "dbfs:/pipelines/checkpoints/dev"
+
+    # S3-backed landing
+    s3_dev_landing:
+      type: "s3"
+      data_root: "s3://my-company-landing-dev/data"
+      checkpoint_root: "s3://my-company-landing-dev/checkpoints"
+
+sources:
+  file_sources:
+    customer_master:
+      path: "dbfs:/pipelines/data/dev/customers/*.json"
+      checkpoint_location: "dbfs:/pipelines/checkpoints/dev/customers"
+      catalog: "landing_dev"
+      schema: "raw"
+
+  kafka_sources:
+    wiki_edits:
+      catalog: "landing_dev"
+      schema: "raw"
+      kafka:
+        bootstrap_servers: "PLAINTEXT://kafka:9092"
+      checkpoint_location: "dbfs:/pipelines/checkpoints/dev/wiki_edits"

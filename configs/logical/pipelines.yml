@@ -1,0 +1,93 @@
+version: 1
+
+defaults:
+  dlt:
+    cluster_policy_ref: "dlt-default"
+    photon: true
+    max_workers: 2
+    edition: "ADVANCED"
+  dbt:
+    command: "dbt run"
+    project_dir: "dbt"
+  flink:
+    image_ref: "flink-default"
+    savepoint_dir_ref: "flink-savepoints"
+  sql:
+    warehouse_ref: "dev_warehouse"    # this could become logical too
+    script_dir: "sql"
+
+pipelines:
+
+  - id: "landing_ingestion"
+    name: "landing_ingestion"
+    enabled: true
+    type: "dlt"
+    description: "DLT pipeline for ingestion into landing.raw."
+
+    selection:
+      file_sources:
+        include: ["customer_master"]
+      kafka_sources:
+        include: ["wiki_edits"]
+      tables:
+        include: ["wiki_edits_raw"]
+
+    runtime:
+      cluster_policy_ref: "dlt-default"
+      photon: true
+      max_workers: 2
+      edition: "ADVANCED"
+      mode: "continuous"
+
+  - id: "landing_cleaned"
+    name: "landing_cleaned"
+    enabled: true
+    type: "dlt"
+    description: "DLT pipeline building cleaned layer tables."
+
+    selection:
+      tables:
+        include:
+          - "wiki_edits_clean"
+          - "wiki_edits_agg_minute"
+
+    runtime:
+      cluster_policy_ref: "dlt-default"
+      photon: true
+      max_workers: 2
+      edition: "ADVANCED"
+      mode: "continuous"
+
+    depends_on: ["landing_ingestion"]
+
+  - id: "analytics_core"
+    name: "analytics_core"
+    enabled: true
+    type: "dbt"
+    description: "Build refined EDW models for wiki data."
+
+    selection:
+      tables:
+        include_layers: ["refined"]
+
+    runtime:
+      command: "dbt run --project-dir dbt --select tag:core"
+      project_dir: "dbt"
+
+    depends_on: ["landing_cleaned"]
+
+  - id: "publish_iceberg"
+    name: "publish_iceberg"
+    enabled: true
+    type: "sql"
+    description: "Project selected refined tables into Iceberg."
+
+    selection:
+      tables:
+        expose_as_iceberg: true
+
+    runtime:
+      warehouse_ref: "dev_warehouse"   # env will map this later
+      script: "sql/publish_iceberg_tables.sql"
+
+    depends_on: ["analytics_core"]

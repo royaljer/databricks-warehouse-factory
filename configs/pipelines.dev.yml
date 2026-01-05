@@ -1,0 +1,159 @@
+version: 1
+environment: "dev"
+
+# Defaults for how pipelines should run in dev.
+defaults:
+  dlt:
+    cluster_policy: "dlt-dev-default"   # optional, can be ignored by your factory
+    photon: true
+    max_workers: 2
+    edition: "ADVANCED"                 # DLT edition, if you want to encode it here
+
+  dbt:
+    command: "dbt run"                  # base command; selection handled by config
+    project_dir: "dbt"                  # relative path in repo
+
+  flink:
+    image: "my-company/flink-dev:latest"
+    savepoint_dir: "s3://my-company-landing-dev/flink/savepoints/"
+
+  sql:
+    warehouse: "dev_warehouse"          # if you use SQL Warehouses
+    script_dir: "sql"                   # base path for SQL scripts
+
+# =====================================================================
+# PIPELINES
+# =====================================================================
+
+pipelines:
+
+  # -------------------------------------------------------------------
+  # 1) DLT streaming/batch ingestion for raw layer (Kafka + files)
+  # -------------------------------------------------------------------
+  - name: "dwf_dev_ingestion"
+    enabled: true
+    type: "dlt"                         # dlt | dbt | flink | sql | composite
+
+    description: "DLT pipeline for dev environment ingestion into landing_dev.raw."
+
+    # Select which sources & tables this DLT pipeline owns
+    selection:
+      file_sources:
+        include:
+          - "customer_master"           # from sources.dev.yml
+      kafka_sources:
+        include:
+          - "wiki_edits"                # from sources.dev.yml
+
+      tables:
+        include:
+          - "wiki_edits_raw"            # from tables.dev.yml (layer: raw)
+        # you *can* include more raw tables later
+
+    runtime:
+      # These can be interpreted by your job generator however you like
+      cluster_policy: "dlt-dev-default"
+      photon: true
+      max_workers: 2
+      edition: "ADVANCED"
+      mode: "continuous"                # or "triggered" for batch-style DLT
+
+    # No depends_on – this is the upstream of everything else
+
+  # -------------------------------------------------------------------
+  # 2) DLT cleaned layer transforms (raw → cleaned)
+  # -------------------------------------------------------------------
+  - name: "dwf_dev_cleaned"
+    enabled: true
+    type: "dlt"
+
+    description: "DLT pipeline building cleaned layer tables in landing_dev.cleaned."
+
+    selection:
+      tables:
+        include:
+          - "wiki_edits_clean"
+          - "wiki_edits_agg_minute"
+
+    runtime:
+      cluster_policy: "dlt-dev-default"
+      photon: true
+      max_workers: 2
+      edition: "ADVANCED"
+      mode: "continuous"
+
+    depends_on:
+      - "landing_dev_ingestion"         # wait for raw ingestion to be healthy
+
+  # -------------------------------------------------------------------
+  # 3) dbt: build refined (EDW) models
+  # -------------------------------------------------------------------
+  - name: "analytics_core_dev"
+    enabled: true
+    type: "dbt"
+
+    description: "Build refined EDW models for wiki data in landing_dev.refined via dbt."
+
+    selection:
+      # Option A: select by layer
+      tables:
+        include_layers:
+          - "refined"
+      # Option B: explicit list (commented as example)
+      # tables:
+      #   include:
+      #     - "dim_wiki"
+      #     - "fact_wiki_edits"
+
+    runtime:
+      command: "dbt run --project-dir dbt --select tag:core"
+      project_dir: "dbt"
+
+    depends_on:
+      - "landing_dev_cleaned"
+
+  # -------------------------------------------------------------------
+  # 4) SQL step: expose selected refined tables as Iceberg
+  # -------------------------------------------------------------------
+  - name: "publish_iceberg_dev"
+    enabled: true
+    type: "sql"
+
+    description: "Project selected refined tables into Iceberg (dev)."
+
+    selection:
+      tables:
+        expose_as_iceberg: true         # filter on tables.dev.yml flag
+
+    runtime:
+      warehouse: "dev_warehouse"
+      script: "sql/publish_iceberg_tables.sql"
+
+    depends_on:
+      - "analytics_core_dev"
+
+  # -------------------------------------------------------------------
+  # 5) (Optional) Flink streaming enrichment example
+  #    Left enabled=false so dev can ignore it until implemented.
+  # -------------------------------------------------------------------
+  - name: "wiki_enrichment_flink_dev"
+    enabled: false
+    type: "flink"
+
+    description: "Example Flink job to enrich wiki edits stream (dev)."
+
+    selection:
+      kafka_sources:
+        include:
+          - "wiki_edits"                # source topic / stream
+
+    runtime:
+      image: "my-company/flink-dev:latest"
+      job_class: "com.mycompany.flink.WikiEnrichmentJob"
+      savepoint_dir: "s3://my-company-landing-dev/flink/savepoints/wiki_enrichment/"
+      parallelism: 2
+      # Could also include input/output topics here if you want
+
+    # In a real setup, you might have:
+    # depends_on:
+    #   - "landing_dev_ingestion"

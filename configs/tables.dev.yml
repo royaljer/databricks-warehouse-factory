@@ -1,0 +1,225 @@
+version: 1
+
+# Environment selector – helps scripts decide which catalogs / paths to use.
+environment: "dev"
+
+defaults:
+  # Catalog & schemas for this environment
+  catalog: "landing_dev"           # landing_dev / landing_stage / landing_prod
+  raw_schema: "raw"
+  cleaned_schema: "cleaned"
+  refined_schema: "refined"        # EDW / BI layer
+
+  format: "delta"                  # internal default table format
+  expose_as_iceberg: false         # opt-in per table
+  materialization: "table"         # table | view | streaming_table
+
+  owner: "data-eng"                # default UC owner / role
+
+  retention_days: 365              # default retention for Delta/Iceberg
+
+  performance:
+    enable_zorder: false
+    clustering_keys: []
+
+# =====================================================================
+# LAYER DEFINITIONS (semantic; optional but nice for docs/tools)
+# =====================================================================
+
+layers:
+  raw:
+    description: "Raw ingested data as landed from sources (files, Kafka)"
+    catalog: "landing_dev"
+    schema: "raw"
+    format: "delta"
+    materialization: "table"
+
+  cleaned:
+    description: "Cleaned, typed, deduplicated data with DQ applied"
+    catalog: "landing_dev"
+    schema: "cleaned"
+    format: "delta"
+    materialization: "table"
+
+  refined:
+    description: "Refined / EDW-quality facts and dimensions"
+    catalog: "landing_dev"
+    schema: "refined"
+    format: "delta"
+    materialization: "table"
+
+# =====================================================================
+# TABLE DEFINITIONS
+# =====================================================================
+
+tables:
+
+  # -------------------------------------------------------------------
+  # RAW LAYER (driven mostly by sources.yml)
+  # -------------------------------------------------------------------
+
+  - name: "wiki_edits_raw"
+    layer: "raw"
+    catalog: "landing_dev"
+    schema: "raw"
+    format: "delta"
+
+    description: "Raw Wikimedia edit events as ingested from Kafka (wiki_edits source)."
+
+    source:
+      type: "kafka"                  # kafka | file | table
+      ref: "wiki_edits"              # name in sources.yml
+
+    partition_by:
+      - "ingest_date"
+
+    clustering_keys: []              # no clustering at raw
+
+    materialization: "streaming_table"
+
+    owner: "streaming-platform"
+
+    tags:
+      domain: "content"
+      pii: "none"
+      layer: "raw"
+
+    retention_days: 7                # keep raw short
+
+  # -------------------------------------------------------------------
+  # CLEANED LAYER
+  # -------------------------------------------------------------------
+
+  - name: "wiki_edits_clean"
+    layer: "cleaned"
+    catalog: "landing_dev"
+    schema: "cleaned"
+    format: "delta"
+
+    description: "Cleaned Wikimedia edits with typed columns, basic DQ, and dedupe."
+
+    source:
+      type: "table"
+      ref: "landing_dev.raw.wiki_edits_raw"  # upstream table
+
+    partition_by:
+      - "event_date"
+
+    clustering_keys:
+      - "wiki"
+
+    materialization: "streaming_table"
+
+    dlt:
+      expectations:
+        - name: "non_null_event_id"
+          type: "expect_or_drop"
+          condition: "event_id IS NOT NULL"
+        - name: "valid_size"
+          type: "expect"
+          condition: "edit_size IS NOT NULL AND edit_size BETWEEN -100000 AND 100000"
+
+    owner: "streaming-platform"
+
+    tags:
+      domain: "content"
+      layer: "cleaned"
+      quality_tier: "cleaned"
+
+    retention_days: 30
+
+  - name: "wiki_edits_agg_minute"
+    layer: "cleaned"
+    catalog: "landing_dev"
+    schema: "cleaned"
+    format: "delta"
+
+    description: "Aggregated edit counts per wiki per minute."
+
+    source:
+      type: "table"
+      ref: "landing_dev.cleaned.wiki_edits_clean"
+
+    partition_by:
+      - "event_date"
+
+    clustering_keys:
+      - "wiki"
+
+    materialization: "streaming_table"
+
+    owner: "streaming-platform"
+
+    tags:
+      domain: "content"
+      layer: "cleaned"
+      quality_tier: "aggregated"
+
+    retention_days: 90
+
+  # -------------------------------------------------------------------
+  # REFINED LAYER (EDW)
+  # -------------------------------------------------------------------
+
+  - name: "dim_wiki"
+    layer: "refined"
+    catalog: "landing_dev"
+    schema: "refined"
+    format: "delta"
+
+    description: "Dimension table for wikis (language, project, region, etc.)."
+
+    source:
+      type: "dbt_model"              # dbt_model | table | view
+      ref: "dim_wiki"                # dbt model name
+
+    materialization: "table"
+
+    expose_as_iceberg: true          # mark for Iceberg exposure
+
+    owner: "analytics-eng"
+
+    tags:
+      domain: "content"
+      layer: "refined"
+      type: "dimension"
+
+    retention_days: 365
+
+  - name: "fact_wiki_edits"
+    layer: "refined"
+    catalog: "landing_dev"
+    schema: "refined"
+    format: "delta"
+
+    description: "Fact table of wiki edits by time, wiki, user_type, and other attributes."
+
+    source:
+      type: "dbt_model"
+      ref: "fact_wiki_edits"
+
+    materialization: "table"
+
+    partition_by:
+      - "event_date"
+
+    clustering_keys:
+      - "wiki"
+      - "user_type"
+
+    expose_as_iceberg: true
+
+    iceberg:
+      catalog: "landing_dev"         # UC catalog backing managed Iceberg
+      schema: "refined_iceberg"      # optional alt schema for Iceberg projection
+      table_name: "fact_wiki_edits"  # override if needed
+
+    owner: "analytics-eng"
+
+    tags:
+      domain: "content"
+      layer: "refined"
+      type: "fact"
+      sla_freshness: "15 minutes"
+
+    retention_days: 365

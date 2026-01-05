@@ -1,0 +1,152 @@
+version: 1
+
+# Which environment this config is for.
+# For prod, you'd typically copy this file and change to "prod".
+environment: "dev"
+
+# Global defaults used if not overridden per source
+defaults:
+  # UC catalog for this environment
+  catalog: "landing_dev"          # e.g. landing_dev, landing_stage, landing_prod
+  schema: "raw"                   # first layer: raw → cleaned → refined
+
+  # Root locations in object storage (env-specific)
+  checkpoint_root: "s3://my-company-landing-dev/checkpoints/"
+  storage_root:    "s3://my-company-landing-dev/data/"
+
+  # Streaming behavior defaults
+  streaming_trigger: "availableNow"       # or "continuous"
+  streaming_trigger_interval: "1 minute"  # used if continuous
+
+  write_mode: "append"                    # usually append for raw
+
+  file_format_options: {}                 # extra options for file formats
+
+  kafka_options:
+    startingOffsets: "latest"
+    failOnDataLoss: "false"
+    maxOffsetsPerTrigger: 10000
+
+# =====================================================================
+# FILE SOURCES
+# =====================================================================
+
+file_sources:
+  - name: "customer_master"
+    enabled: true
+
+    description: "Batch customer master feed from CRM"
+    catalog: "landing_dev"        # override if you ever need cross-catalog
+    schema: "raw"
+    target_table: "customer_master"   # becomes landing_dev.raw.customer_master
+
+    # Landing path for new files
+    path: "s3://my-company-landing-dev/landing/customers/*.json"
+    format: "json"                     # used as cloudFiles.format for Auto Loader
+
+    # Optional explicit schema file (JSON / DDL). If omitted + infer_schema=true,
+    # Auto Loader can infer and evolve schema.
+    schema_file: "schemas/customer_master.json"
+    infer_schema: false
+
+    # Extra options for the file reader
+    options:
+      multiline: "false"
+
+    # Checkpoint location for this specific stream
+    checkpoint_location: "s3://my-company-landing-dev/checkpoints/customers/"
+
+    # Output partitioning for the Delta table in landing_dev.raw
+    partition_by:
+      - "ingest_date"
+
+    # Primary key(s) for later dedupe in cleaned layer
+    primary_keys:
+      - "customer_id"
+
+    # Watermark configuration for late data handling
+    watermark:
+      column: "event_ts"
+      delay_threshold: "1 day"
+
+    # Hints for your DLT pipeline factory
+    dlt:
+      streaming: true
+      trigger: "availableNow"
+      pipeline_name: "file-ingestion"
+
+    # Data quality expectations (can be applied in DLT)
+    expectations:
+      - name: "non_null_customer_id"
+        type: "expect_or_drop"          # expect | expect_or_drop | expect_or_fail
+        condition: "customer_id IS NOT NULL"
+        severity: "high"
+      - name: "valid_email_format"
+        type: "expect"
+        condition: "email LIKE '%@%'"
+        severity: "low"
+
+# =====================================================================
+# KAFKA SOURCES
+# =====================================================================
+
+kafka_sources:
+  - name: "wiki_edits"
+    enabled: true
+
+    description: "Real-time Wikimedia edit events via Kafka"
+    catalog: "landing_dev"
+    schema: "raw"
+    target_table: "wiki_edits_raw"      # landing_dev.raw.wiki_edits_raw
+
+    kafka:
+      bootstrap_servers: "PLAINTEXT://kafka:9092"
+      topic: "wikimedia.page_edits.raw"
+
+      # Per-source Kafka options (override defaults.kafka_options as needed)
+      options:
+        startingOffsets: "latest"
+        maxOffsetsPerTrigger: 5000
+        failOnDataLoss: "false"
+
+      # Column names once read from Kafka
+      key_column: "kafka_key"
+      value_column: "raw_json"
+      timestamp_column: "kafka_ts"
+
+    # Schema for the Kafka value payload (Avro/JSON/etc.)
+    schema_file: "schemas/wiki_edits.avsc"
+    infer_schema: false
+
+    # Checkpoint location for this Kafka stream
+    checkpoint_location: "s3://my-company-landing-dev/checkpoints/wiki_edits/"
+
+    partition_by:
+      - "ingest_date"
+
+    primary_keys:
+      - "event_id"
+
+    watermark:
+      column: "event_ts"
+      delay_threshold: "10 minutes"
+
+    dlt:
+      streaming: true
+      trigger: "continuous"
+      trigger_interval: "1 minute"
+      pipeline_name: "wiki-streaming-ingestion"
+
+    expectations:
+      - name: "has_event_id"
+        type: "expect_or_drop"
+        condition: "event_id IS NOT NULL"
+        severity: "critical"
+      - name: "valid_event_ts"
+        type: "expect"
+        condition: "event_ts IS NOT NULL"
+        severity: "medium"
+      - name: "max_page_title_length"
+        type: "expect"
+        condition: "length(page_title) <= 512"
+        severity: "low"

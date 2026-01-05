@@ -1,0 +1,79 @@
+version: 1
+
+defaults:
+  catalog_ref: "landing"
+  schema: "raw"
+  streaming_trigger: "availableNow"
+  streaming_trigger_interval: "1 minute"
+  write_mode: "append"
+  file_format_options: {}
+  kafka_options:
+    startingOffsets: "latest"
+    failOnDataLoss: "false"
+    maxOffsetsPerTrigger: 10000
+
+file_sources:
+  - id: "customer_master"
+    enabled: true
+    description: "Batch customer master feed from CRM"
+
+    target_table_name: "customer_master"
+
+    # NEW: relative paths, not full URIs
+    landing_subpath: "customers/*.json"           # appended to data_root
+    checkpoint_subdir: "customers"                # appended to checkpoint_root
+
+    format: "json"
+    schema_file: "schemas/customer_master.json"
+    infer_schema: false
+    options:
+      multiline: "false"
+
+    partition_by: ["ingest_date"]
+    primary_keys: ["customer_id"]
+    watermark:
+      column: "event_ts"
+      delay_threshold: "1 day"
+
+    dlt:
+      streaming: true
+      trigger: "availableNow"
+      pipeline_name: "file-ingestion"
+
+    expectations:
+      - name: "non_null_customer_id"
+        type: "expect_or_drop"
+        condition: "customer_id IS NOT NULL"
+        severity: "high"
+
+kafka_sources:
+  - id: "wiki_edits"
+    enabled: true
+    description: "Real-time Wikimedia edit events via Kafka"
+
+    target_table_name: "wiki_edits_raw"
+
+    # For Kafka, we only need checkpoint_subdir; the events live in Kafka, not storage
+    checkpoint_subdir: "wiki_edits"
+
+    topic: "wikimedia.page_edits.raw"
+    schema_file: "schemas/wiki_edits.avsc"
+    infer_schema: false
+
+    partition_by: ["intgest_date"]
+    primary_keys: ["event_id"]
+    watermark:
+      column: "event_ts"
+      delay_threshold: "10 minutes"
+
+    dlt:
+      streaming: true
+      trigger: "continuous"
+      trigger_interval: "1 minute"
+      pipeline_name: "wiki-streaming-ingestion"
+
+    expectations:
+      - name: "has_event_id"
+        type: "expect_or_drop"
+        condition: "event_id IS NOT NULL"
+        severity: "critical"

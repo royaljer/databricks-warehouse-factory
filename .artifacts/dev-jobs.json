@@ -1,0 +1,54 @@
+{
+  "name": "dwf-dev",
+  "tasks": [
+    {
+      "task_key": "landing_ingestion",
+      "pipeline_task": {
+        "pipeline_id": "9b93ff87-050e-4773-b0d1-9728c4db68e7"
+      }
+    },
+    {
+      "task_key": "landing_cleaned",
+      "depends_on": [
+        {
+          "task_key": "landing_ingestion"
+        }
+      ],
+      "pipeline_task": {
+        "pipeline_id": "a8478035-9a31-40a1-8cb3-2194abc3e96e"
+      }
+    },
+    {
+      "task_key": "analytics_core",
+      "depends_on": [
+        {
+          "task_key": "landing_cleaned"
+        }
+      ],
+      "spark_python_task": {
+        "python_file": "orchestration/cli.py",
+        "parameters": [
+          "print-dag",
+          "--env",
+          "dev"
+        ]
+      }
+    },
+    {
+      "task_key": "publish_iceberg",
+      "depends_on": [
+        {
+          "task_key": "analytics_core"
+        }
+      ],
+      "spark_python_task": {
+        "python_file": "orchestration/cli.py",
+        "parameters": [
+          "publish-iceberg",
+          "--env",
+          "dev"
+        ]
+      }
+    }
+  ]
+}
